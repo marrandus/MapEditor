@@ -28,7 +28,7 @@ cmake --build build -j2
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build
-build\Release\MapEditor.exe
+build\MapEditor.exe
 ```
 
 ## Key Concepts
@@ -57,10 +57,11 @@ A map is a 2D grid of tile indices:
 - **Open tileset images** (PNG, JPG, BMP) with configurable tile size and count
 - **Tileset settings dialog** to configure tile size (16-128px) and tile count (1-128)
 - **Resize maps** via Map Preferences dialog (preserves existing tiles)
-- **Dynamic tile palette** showing exact number of tiles from tileset
-- **Paint tool** for single tile painting with left-click
+- **Dynamic tile palette** showing exact number of tiles from tileset, preceded by an "empty" entry
+- **Two independent tiles**: one for the left mouse button and one for the right mouse button (they may be the same tile)
+- **Paint tool** for single tile painting with the left or right mouse button
 - **Fill tool** for flood-filling adjacent tiles
-- **Right-click erasing** to remove tiles (set to 0)
+- **Erasing** by painting or filling with the first palette entry ("empty", sets tiles to 0)
 - **Click-and-drag** painting for continuous tile placement
 - **Crosshair cursor** in valid drawing area
 - **Real-time tile position** display in status bar (only within map bounds)
@@ -80,7 +81,7 @@ A map is a 2D grid of tile indices:
 - **Tools toolbar** with paint and fill tools
 - **Detachable tile palette toolbar** dynamically sized to tile count
 - **Status bar** with tile position and file status
-- **Visual tile selection** with checkable palette buttons
+- **Visual tile selection**: left-click a palette button to choose the left mouse button tile (shown checked), right-click it to choose the right mouse button tile (shown with a red border)
 - **Grid rendering** with tile boundaries and map border
 - **Keyboard shortcuts** for common operations (F1-F6, F9)
 - **Custom tool icons** from embedded resources
@@ -91,7 +92,9 @@ A map is a 2D grid of tile indices:
 - **Configurable tile size** (16-128px, default 32px)
 - **Configurable tile count** (1-128 tiles, default 16)
 - **Visual tile palette** extracted from tileset image
-- **Fallback color palette** when no tileset is loaded (12 colors)
+- **Empty tile entry** (white with a gray cross) always first in the palette; it maps to tile value 0
+- **Fallback color palette** when no tileset is loaded (12 colors, starting with black, no white)
+- **Defaults**: left button paints tile 1 (black in the fallback palette), right button uses the empty tile (erases)
 - **Automatic tile extraction** based on configured tile size
 - **Tile scaling** to display size for consistent UI
 - **Real-time tileset rendering** on map canvas
@@ -125,9 +128,25 @@ A map is a 2D grid of tile indices:
 | Redo | Ctrl+Y |
 | Paint Tool | P |
 | Fill Tool | F |
-| Select Tile 1-10 | 1-9, 0 |
-| Next Tile | ] |
-| Previous Tile | [ |
+| Select left-button tile 1-10 | 1-9, 0 |
+| Select right-button tile 1-10 | Shift+1-9, Shift+0 |
+| Next left-button tile | ] |
+| Previous left-button tile | [ |
+| Next right-button tile | Shift+] |
+| Previous right-button tile | Shift+[ |
+
+Tile shortcuts 1-10 refer to tileset tiles; the empty entry has no number and is reached with `[` / `]` (cycling wraps around) or by clicking it.
+
+### Mouse
+
+| Action | Behavior |
+|--------|----------|
+| Left button | Paint or fill with the left-button tile |
+| Right button | Paint or fill with the right-button tile |
+| Middle button drag | Pan |
+| Ctrl+Wheel | Zoom |
+
+A drag stroke keeps the tile of the button that started it.
 | Zoom In | Ctrl++ |
 | Zoom Out | Ctrl+- |
 | Reset View | Ctrl+0 |
@@ -193,10 +212,13 @@ Main application window (QMainWindow subclass).
 - `onOpenTileset()` - Shows tileset settings dialog and loads tileset
 - `onMapPreferences()` - Opens map resize dialog
 - `onPaintTool()` / `onFillTool()` - Switches between drawing tools
-- `onTileSelected()` - Handles tile palette button clicks
+- `onTileSelected()` - Handles left-clicks on palette buttons (left-button tile)
+- `eventFilter()` - Handles right-clicks on palette buttons (right-button tile)
+- `setPrimaryTile()` / `setSecondaryTile()` - Set the left/right button tile and update palette highlighting
+- `cycleTile()` - Moves the left or right button tile through the palette (`[`, `]`, Shift+`[`, Shift+`]`)
 - `onMouseTileChanged()` - Updates position label in status bar
-- `createPalette()` - Creates tile palette toolbar with dynamic button count
-- `updatePalette()` - Extracts and scales tiles from tileset or uses color fallback
+- `createPalette()` - Creates tile palette toolbar: one "empty" button plus one per tile
+- `updatePalette()` - Draws the empty entry, then extracts and scales tiles from tileset or uses color fallback
 - `updateWindowTitle()` - Updates title with filename and modification state
 - `closeEvent()` - Prompts to save unsaved changes
 
@@ -210,7 +232,7 @@ Custom QGraphicsView for rendering and interacting with the map.
 - Processes Ctrl+wheel zoom events
 - Implements paint tool for single tile painting
 - Implements fill tool with flood fill algorithm
-- Supports left-click painting and right-click erasing
+- Left button paints/fills with the left-button tile, right button with the right-button tile (palette entry 0 = empty/erase)
 - Supports click-and-drag painting
 - Shows crosshair cursor in valid drawing area
 - Emits tile position changes for status bar (only within bounds)
@@ -220,7 +242,7 @@ Custom QGraphicsView for rendering and interacting with the map.
 - `setMap()` - Sets map and creates grid/map items
 - `setTileset()` - Updates tileset for map rendering
 - `setTileSize()` - Sets tile size for tileset extraction
-- `setSelectedTile()` - Sets currently selected tile for painting
+- `setSelectedTile()` / `setSecondaryTile()` - Set the tile painted with the left / right mouse button
 - `setTool()` - Switches between paint and fill tools
 - `zoomIn()` / `zoomOut()` - Adjust zoom level by ZOOM_STEP (1.25×)
 - `resetZoom()` - Reset to 1:1 zoom

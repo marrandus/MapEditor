@@ -28,8 +28,8 @@ public:
         if (!m_map) return;
         
         static const QColor colors[] = {
-            Qt::white, Qt::black, Qt::red, Qt::green, Qt::blue, Qt::yellow,
-            Qt::cyan, Qt::magenta, Qt::gray, Qt::darkRed, Qt::darkGreen, Qt::darkBlue
+            Qt::black, Qt::red, Qt::green, Qt::blue, Qt::yellow, Qt::cyan,
+            Qt::magenta, Qt::gray, Qt::darkRed, Qt::darkGreen, Qt::darkBlue, Qt::darkCyan
         };
         
         for (int y = 0; y < m_map->height(); ++y) {
@@ -215,7 +215,7 @@ void CMainView::mouseMoveEvent(QMouseEvent* event)
     }
     
     if (m_painting && m_map) {
-        int tileValue = (event->buttons() & Qt::RightButton) ? 0 : (m_selectedTile + 1);
+        int tileValue = tileValueFor(m_paintButton);
         paintTile(scenePos, tileValue);
         event->accept();
         return;
@@ -236,9 +236,15 @@ void CMainView::mousePressEvent(QMouseEvent* event)
     }
     
     if ((event->button() == Qt::LeftButton || event->button() == Qt::RightButton) && m_map) {
+        if (m_painting) {
+            // Another button pressed mid-stroke: keep the original stroke's tile
+            event->accept();
+            return;
+        }
         m_painting = true;
+        m_paintButton = event->button();
         QPointF scenePos = mapToScene(event->pos());
-        int tileValue = (event->button() == Qt::RightButton) ? 0 : (m_selectedTile + 1);
+        int tileValue = tileValueFor(m_paintButton);
         paintTile(scenePos, tileValue);
         event->accept();
         return;
@@ -257,8 +263,9 @@ void CMainView::mouseReleaseEvent(QMouseEvent* event)
         return;
     }
     
-    if ((event->button() == Qt::LeftButton || event->button() == Qt::RightButton) && m_painting) {
+    if (event->button() == m_paintButton && m_painting) {
         m_painting = false;
+        m_paintButton = Qt::NoButton;
         event->accept();
         return;
     }
@@ -278,6 +285,13 @@ void CMainView::wheelEvent(QWheelEvent* event)
     } else {
         QGraphicsView::wheelEvent(event);
     }
+}
+
+//-----------------------------------------------------------------------------
+int CMainView::tileValueFor(Qt::MouseButton button) const
+{
+    // Palette indices equal map values (0 = empty, 1+ = tileset tiles)
+    return button == Qt::RightButton ? m_secondaryTile : m_selectedTile;
 }
 
 //-----------------------------------------------------------------------------

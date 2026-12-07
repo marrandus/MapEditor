@@ -19,7 +19,10 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QMouseEvent>
+#include <QPainter>
 #include <QPixmap>
+#include <QStyle>
 #include <QStatusBar>
 #include <QToolBar>
 #include <QToolButton>
@@ -224,22 +227,35 @@ CMainWindow::CMainWindow(QWidget* parent)
     m_toolsToolBar->addAction(fillAct);
 
     // Tile selection shortcuts
+    // Keys 1-9,0 select tiles 1-10 (palette entry 0 is the empty tile).
+    // Plain keys set the left mouse button tile, Shift+key the right mouse button tile.
     for (int i = 0; i < 10; ++i) {
-        QAction* tileAct = new QAction(this);
-        tileAct->setShortcut(Qt::Key_0 + i);
-        connect(tileAct, &QAction::triggered, this, [this, i]() { selectTile(i == 0 ? 9 : i - 1); });
-        addAction(tileAct);
+        const Qt::Key key = static_cast<Qt::Key>(Qt::Key_0 + i);
+        const int paletteIndex = (i == 0) ? 10 : i;
+
+        QAction* leftAct = new QAction(this);
+        leftAct->setShortcut(QKeySequence(key));
+        connect(leftAct, &QAction::triggered, this, [this, paletteIndex]() { setPrimaryTile(paletteIndex); });
+        addAction(leftAct);
+
+        QAction* rightAct = new QAction(this);
+        rightAct->setShortcut(QKeySequence(Qt::SHIFT | key));
+        connect(rightAct, &QAction::triggered, this, [this, paletteIndex]() { setSecondaryTile(paletteIndex); });
+        addAction(rightAct);
     }
-    
-    QAction* nextTileAct = new QAction(this);
-    nextTileAct->setShortcut(Qt::Key_BracketRight);
-    connect(nextTileAct, &QAction::triggered, this, &CMainWindow::cycleTileNext);
-    addAction(nextTileAct);
-    
-    QAction* prevTileAct = new QAction(this);
-    prevTileAct->setShortcut(Qt::Key_BracketLeft);
-    connect(prevTileAct, &QAction::triggered, this, &CMainWindow::cycleTilePrev);
-    addAction(prevTileAct);
+
+    // [ and ] cycle through the palette (including the empty tile), Shift+[ and Shift+] do it for the right button
+    struct CycleKey { Qt::Key key; int delta; bool secondary; };
+    const CycleKey cycleKeys[] = {
+        { Qt::Key_BracketRight, +1, false }, { Qt::Key_BracketLeft, -1, false },
+        { Qt::Key_BracketRight, +1, true },  { Qt::Key_BracketLeft, -1, true },
+    };
+    for (const CycleKey& ck : cycleKeys) {
+        QAction* cycleAct = new QAction(this);
+        cycleAct->setShortcut(ck.secondary ? QKeySequence(Qt::SHIFT | ck.key) : QKeySequence(ck.key));
+        connect(cycleAct, &QAction::triggered, this, [this, ck]() { cycleTile(ck.delta, ck.secondary); });
+        addAction(cycleAct);
+    }
 
     // Tile palette toolbar
     createPalette();
@@ -352,22 +368,30 @@ void CMainWindow::onOpenMap()
             return;
         }
     }
-    QString path = QFileDialog::getOpenFileName(this, tr("Open map"), QString(), tr("Map files (*.json);;All files (*)"));
+    QString path = QFileDialog::getOpenFileName(this, tr("Open map"), QString(), tr("Map files (*.json *.c);;JSON maps (*.json);;C Array maps (*.c);;All files (*)"));
     if (!path.isEmpty()) {
         QFile f(path);
         if (!f.open(QFile::ReadOnly)) {
             QMessageBox::warning(this, tr("Open map"), tr("Failed to open file: %1").arg(path));
             return;
         }
-        QByteArray data = f.readAll();
-        f.close();
-        QJsonParseError err;
-        QJsonDocument doc = QJsonDocument::fromJson(data, &err);
-        if (err.error != QJsonParseError::NoError || !doc.isObject()) {
-            QMessageBox::warning(this, tr("Open map"), tr("Failed to parse JSON: %1").arg(err.errorString()));
-            return;
+        bool ok = false;
+        if (path.endsWith(".c", Qt::CaseInsensitive)) {
+            QString text = QString::fromUtf8(f.readAll());
+            f.close();
+            ok = m_map->fromCArray(text);
+        } else {
+            QByteArray data = f.readAll();
+            f.close();
+            QJsonParseError err;
+            QJsonDocument doc = QJsonDocument::fromJson(data, &err);
+            if (err.error != QJsonParseError::NoError || !doc.isObject()) {
+                QMessageBox::warning(this, tr("Open map"), tr("Failed to parse JSON: %1").arg(err.errorString()));
+                return;
+            }
+            ok = m_map->fromJson(doc.object());
         }
-        if (!m_map->fromJson(doc.object())) {
+        if (!ok) {
             QMessageBox::warning(this, tr("Open map"), tr("Invalid map file: %1").arg(path));
             return;
         }
@@ -390,9 +414,13 @@ bool CMainWindow::onSaveMap()
         onSaveMapAs();
         return !m_modified;
     }
-    QJsonObject obj = m_map->toJson();
-    QJsonDocument doc(obj);
-    QByteArray data = doc.toJson(QJsonDocument::Indented);
+    QByteArray data;
+    if (m_currentMapPath.endsWith(".c", Qt::CaseInsensitive)) {
+        data = m_map->toCArray().toUtf8();
+    } else {
+        QJsonObject obj = m_map->toJson();
+        data = QJsonDocument(obj).toJson(QJsonDocument::Indented);
+    }
     QFile f(m_currentMapPath);
     if (!f.open(QFile::WriteOnly)) {
         QMessageBox::warning(this, tr("Save map"), tr("Failed to open file for writing: %1").arg(m_currentMapPath));
@@ -414,7 +442,7 @@ bool CMainWindow::onSaveMap()
 //-----------------------------------------------------------------------------
 void CMainWindow::onSaveMapAs()
 {
-    QString path = QFileDialog::getSaveFileName(this, tr("Save map as"), QString(), tr("Map files (*.json);;All files (*)"));
+    QString path = QFileDialog::getSaveFileName(this, tr("Save map as"), QString(), tr("Map files (*.json *.c);;JSON maps (*.json);;C Array maps (*.c);;All files (*)"));
     if (!path.isEmpty()) {
         m_currentMapPath = path;
         onSaveMap();
@@ -479,43 +507,96 @@ void CMainWindow::createPalette()
     m_paletteToolBar = addToolBar(tr("Tile Palette"));
     m_paletteToolBar->setMovable(true);
     
-    int buttonCount = m_tileset.isNull() ? Constants::PALETTE_TILE_COUNT : m_tileCount;
+    // Entry 0 is the "empty" tile (map value 0), followed by one entry per tileset tile
+    int buttonCount = 1 + (m_tileset.isNull() ? Constants::PALETTE_TILE_COUNT : m_tileCount);
     
     for (int i = 0; i < buttonCount; ++i) {
         QToolButton* btn = new QToolButton(this);
         btn->setCheckable(true);
         btn->setFixedSize(Constants::DEFAULT_TILE_SIZE + 4, Constants::DEFAULT_TILE_SIZE + 4);
         btn->setProperty("tileIndex", i);
+        btn->setStyleSheet("QToolButton[secondary=\"true\"] { border: 2px solid #d03030; }");
+        btn->setToolTip((i == 0 ? tr("Empty (erase)") : tr("Tile %1").arg(i)) +
+                        tr("\nLeft click: use with left mouse button\nRight click: use with right mouse button"));
+        btn->installEventFilter(this);
         connect(btn, &QToolButton::clicked, this, &CMainWindow::onTileSelected);
         m_paletteButtons.append(btn);
         m_paletteToolBar->addWidget(btn);
     }
     
     updatePalette();
-    if (!m_paletteButtons.isEmpty())
-        m_paletteButtons[0]->setChecked(true);
+    // Defaults: left button paints the first tile, right button erases (empty)
+    setPrimaryTile(m_paletteButtons.size() > 1 ? 1 : 0);
+    setSecondaryTile(0);
+}
+
+//-----------------------------------------------------------------------------
+bool CMainWindow::eventFilter(QObject* watched, QEvent* event)
+{
+    // Swallow the context menu event on palette buttons so right-clicking a tile
+    // doesn't open the toolbar visibility menu (it still opens on the bare toolbar)
+    if (event->type() == QEvent::ContextMenu) {
+        QToolButton* btn = qobject_cast<QToolButton*>(watched);
+        if (btn && m_paletteButtons.contains(btn))
+            return true;
+    }
+
+    if (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonRelease) {
+        auto* me = static_cast<QMouseEvent*>(event);
+        QToolButton* btn = qobject_cast<QToolButton*>(watched);
+        if (btn && me->button() == Qt::RightButton && m_paletteButtons.contains(btn)) {
+            if (event->type() == QEvent::MouseButtonPress)
+                setSecondaryTile(btn->property("tileIndex").toInt());
+            return true;
+        }
+    }
+    return QMainWindow::eventFilter(watched, event);
+}
+
+//-----------------------------------------------------------------------------
+void CMainWindow::setSecondaryTile(int index)
+{
+    if (index < 0 || index >= m_paletteButtons.size())
+        return;
+    m_secondaryTile = index;
+    m_view->setSecondaryTile(index);
+    for (int i = 0; i < m_paletteButtons.size(); ++i) {
+        QToolButton* b = m_paletteButtons[i];
+        b->setProperty("secondary", i == index ? "true" : "false");
+        b->style()->unpolish(b);
+        b->style()->polish(b);
+        b->update();
+    }
 }
 
 //-----------------------------------------------------------------------------
 void CMainWindow::updatePalette()
 {
     static const QColor colors[] = {
-        Qt::white, Qt::black, Qt::red, Qt::green, Qt::blue, Qt::yellow,
-        Qt::cyan, Qt::magenta, Qt::gray, Qt::darkRed, Qt::darkGreen, Qt::darkBlue
+        Qt::black, Qt::red, Qt::green, Qt::blue, Qt::yellow, Qt::cyan,
+        Qt::magenta, Qt::gray, Qt::darkRed, Qt::darkGreen, Qt::darkBlue, Qt::darkCyan
     };
     
     for (int i = 0; i < m_paletteButtons.size(); ++i) {
         QPixmap pixmap(Constants::DEFAULT_TILE_SIZE, Constants::DEFAULT_TILE_SIZE);
         
-        if (m_tileset.isNull()) {
+        if (i == 0) {
+            // Empty tile: white with a gray cross
+            pixmap.fill(Qt::white);
+            QPainter p(&pixmap);
+            p.setPen(QPen(Qt::gray, 2));
+            p.drawLine(4, 4, pixmap.width() - 5, pixmap.height() - 5);
+            p.drawLine(pixmap.width() - 5, 4, 4, pixmap.height() - 5);
+        } else if (m_tileset.isNull()) {
             // No tileset - use colors
-            pixmap.fill(colors[i % Constants::PALETTE_TILE_COUNT]);
+            pixmap.fill(colors[(i - 1) % Constants::PALETTE_TILE_COUNT]);
         } else {
-            // Extract tile from tileset using configured tile size
+            // Extract tile (palette entry i is tileset tile i - 1) using configured tile size
+            const int tileIdx = i - 1;
             int tilesPerRow = m_tileset.width() / m_tileSize;
             if (tilesPerRow > 0) {
-                int tx = (i % tilesPerRow) * m_tileSize;
-                int ty = (i / tilesPerRow) * m_tileSize;
+                int tx = (tileIdx % tilesPerRow) * m_tileSize;
+                int ty = (tileIdx / tilesPerRow) * m_tileSize;
                 if (tx + m_tileSize <= m_tileset.width() && ty + m_tileSize <= m_tileset.height()) {
                     QImage tile = m_tileset.copy(tx, ty, m_tileSize, m_tileSize);
                     pixmap = QPixmap::fromImage(tile.scaled(Constants::DEFAULT_TILE_SIZE, Constants::DEFAULT_TILE_SIZE, Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
@@ -537,16 +618,18 @@ void CMainWindow::onTileSelected()
 {
     QToolButton* btn = qobject_cast<QToolButton*>(sender());
     if (!btn) return;
-    
-    m_selectedTile = btn->property("tileIndex").toInt();
-    m_view->setSelectedTile(m_selectedTile);
-    
-    // Uncheck all other buttons
-    for (QToolButton* b : m_paletteButtons) {
-        if (b != btn)
-            b->setChecked(false);
-    }
-    btn->setChecked(true);
+    setPrimaryTile(btn->property("tileIndex").toInt());
+}
+
+//-----------------------------------------------------------------------------
+void CMainWindow::setPrimaryTile(int index)
+{
+    if (index < 0 || index >= m_paletteButtons.size())
+        return;
+    m_selectedTile = index;
+    m_view->setSelectedTile(index);
+    for (int i = 0; i < m_paletteButtons.size(); ++i)
+        m_paletteButtons[i]->setChecked(i == index);
 }
 
 //-----------------------------------------------------------------------------
@@ -604,27 +687,15 @@ void CMainWindow::updateWindowTitle()
 }
 
 //-----------------------------------------------------------------------------
-void CMainWindow::selectTile(int index)
+void CMainWindow::cycleTile(int delta, bool secondary)
 {
-    if (index >= 0 && index < m_paletteButtons.size()) {
-        m_paletteButtons[index]->click();
-    }
-}
-
-//-----------------------------------------------------------------------------
-void CMainWindow::cycleTileNext()
-{
-    if (m_paletteButtons.isEmpty())
+    const int n = m_paletteButtons.size();
+    if (n == 0)
         return;
-    int next = (m_selectedTile + 1) % m_paletteButtons.size();
-    selectTile(next);
-}
-
-//-----------------------------------------------------------------------------
-void CMainWindow::cycleTilePrev()
-{
-    if (m_paletteButtons.isEmpty())
-        return;
-    int prev = (m_selectedTile - 1 + m_paletteButtons.size()) % m_paletteButtons.size();
-    selectTile(prev);
+    const int current = secondary ? m_secondaryTile : m_selectedTile;
+    const int next = ((current + delta) % n + n) % n;
+    if (secondary)
+        setSecondaryTile(next);
+    else
+        setPrimaryTile(next);
 }

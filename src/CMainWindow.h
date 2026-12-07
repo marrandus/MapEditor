@@ -36,18 +36,20 @@ private slots:
     void onMouseTileChanged(int x, int y);
     void onPaintTool();
     void onFillTool();
-    void selectTile(int index);
-    void cycleTileNext();
-    void cycleTilePrev();
-    
+
 private:
     void closeEvent(QCloseEvent* event) override;
+    bool eventFilter(QObject* watched, QEvent* event) override;
+    void setPrimaryTile(int index);    // palette index for the left mouse button
+    void setSecondaryTile(int index);  // palette index for the right mouse button
+    void cycleTile(int delta, bool secondary);
     void createPalette();
     void updatePalette();
     void updateWindowTitle();
 
     bool m_modified = false;
-    int m_selectedTile = 0;
+    int m_selectedTile = 0;   // left mouse button tile
+    int m_secondaryTile = 0;  // right mouse button tile
     int m_tileSize = 32;
     int m_tileCount = 12;
     int m_currentTool = Constants::TOOL_PAINT;

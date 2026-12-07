@@ -27,6 +27,7 @@ public:
     
     void setMap(CMap* map);
     void setSelectedTile(int tile) { m_selectedTile = tile; }
+    void setSecondaryTile(int tile) { m_secondaryTile = tile; }
     void setTileset(const QImage& tileset);
     void setTileSize(int tileSize);
     void setTool(int tool) { m_currentTool = tool; }
@@ -47,12 +48,15 @@ private:
     bool m_painting = false;
     QPoint m_lastPanPoint;
     double m_zoom = 1.0;
-    int m_selectedTile = 0;
+    int m_selectedTile = 0;   // painted with the left mouse button
+    int m_secondaryTile = 0;  // painted with the right mouse button
+    Qt::MouseButton m_paintButton = Qt::NoButton;  // button that started the current stroke
     int m_tileSize = 32;
     int m_currentTool = Constants::TOOL_PAINT;
     QImage m_tileset;
 
     void applyZoom();
+    int tileValueFor(Qt::MouseButton button) const;
     void paintTile(const QPointF& scenePos, int tileValue);
     QVector<QPair<int, int>> collectFillTiles(int x, int y, uint32_t targetTile);
 
